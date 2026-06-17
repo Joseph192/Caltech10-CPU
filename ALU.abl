@@ -1,0 +1,232 @@
+MODULE      ALU
+INTERFACE  (Data7..Data0,
+                FBlockOp0..FBlockOp3, UseCarry, Subtract, FirstCarry,
+                AdderEnable, ShiftLow1..ShiftLow0, ShiftHigh1..ShiftHigh0,
+                ShiftDir, SelShiftAdder, AccumWrite, POPF, UpdFlagSZ,
+                UpdFlagC, UpdFlagV, SelOverflow,
+
+                Reset, Clock
+                -> Accum7..Accum0, Flags7..Flags0);
+
+TITLE      'Arithmetic Logic Unit Module'
+
+
+" Description:  This implements an Arithmetic Logic Unit for EE/CS 10a homework 7.
+"				This ALU updates accumulator and flags when performing arithmetic, 
+"				shift, rotate, and logic operations. Only flags are affected when
+"				performing test and comparison operations. 
+"
+" Inputs:       Data7..Data0			- 8-bit data input
+"               Clock    				- system clock
+"				Reset					- system reset
+"
+" Control
+" Inputs:		FBlockOp0..FBlockOp3	- Selects FBlock output function
+"				UseCarry				- Adder uses carry flag
+" 				Subtract				- Adder performs subtraction
+"				FirstCarry				- Always feeds first carry bit into adder (for INC, NEG, DEC)
+"				AdderEnable				- FBlock does not pass through Adder block
+" 				ShiftLow1..ShiftLow0	- Shifter/Rotator low bit selecter
+" 				ShiftHigh1..ShiftHigh0	- Shifter/Rotator high bit selecter
+" 				ShiftDir				- Shifter/Rotator direction selecter (high -> right)
+"				SelShiftAdder			- Selects either Shifter/Rotator or Adder result
+" 				AccumWrite				- Write result to accumulator
+"				POPF					- Pops stack to flags
+" 				UpdFlagSZ				- Enabler for Sign and Zero flags
+" 				UpdFlagC				- Enabler for Carry flag
+"				UpdFlagV				- Enabler for Overflow flag
+"				SelOverflow				- Selects overflow output (high -> adder or RLC/ASL/LSL)
+" 
+" Outputs:      Accum7..Accum0			- 8-bit accumultor register
+"				Flags7..Flags0			- 8-bit flag register
+
+" Revision History:
+" 03/05/26	 Joseph Zhou  Initial Version
+" 03/08/26	 Joseph Zhou  Working Version
+" 03/21/26   Joseph Zhou  Fixed ROL Carry Flag
+
+
+
+" Pin/Signal Declarations
+
+" Inputs ==================================================================
+
+Data7..Data0				pin;
+Clock						pin;
+Reset						pin;
+
+FBlockOp0..FBlockOp3		pin;
+UseCarry					pin;
+Subtract					pin;
+FirstCarry					pin;
+AdderEnable					pin;
+ShiftLow1..ShiftLow0		pin;
+ShiftHigh1..ShiftHigh0		pin;
+ShiftDir					pin;
+SelShiftAdder				pin;
+AccumWrite					pin;
+POPF						pin;
+UpdFlagSZ					pin;
+UpdFlagC					pin;
+UpdFlagV					pin;
+SelOverflow					pin;
+
+" Intermediate Terms ======================================================
+
+FBlockOut7..FBlockOut0		node;	" Function Selected from FBlock
+Carry7..Carry0				node;	" Carry bits for adding FBlock output and Accumulator
+									" Highest bit is carry out
+CarryIn0					node;	" First carry in bit, depends on control inputs
+AdderOut7..AdderOut0		node;	" Output of adder
+ShiftOut7..ShiftOut0		node;	" Output of shifter
+ShiftCarry					node;	" Carry bit for shifter
+MuxOut7..MuxOut0			node;	" Multiplexer output, either shifter or adder output
+OverflowFlag				node;	" Overflow calculation from adder
+CarryFlag 					node;	" Carry calculation from adder or shifter
+SignFlag 					node;	" Sign calculation from function result
+ZeroFlag 					node;	" Zero calculation from function result
+NEGEn						node;	" Enabled when neg function
+
+" Outputs =================================================================
+
+Accum7..Accum0				pin 	ISTYPE	'REG,KEEP';
+Flags7..Flags0				pin		ISTYPE	'REG,KEEP';
+
+" Buses ===================================================================
+
+Data = [Data7..Data0];
+
+FBlockOut = [FBlockOut7..FBlockOut0];
+CarryOut = [Carry7..Carry0];
+CarryIn = [Carry6..Carry0, CarryIn0];
+AdderOut = [AdderOut7..AdderOut0];
+ShiftOut = [ShiftOut7..ShiftOut0];
+ShiftMidOut = [ShiftOut6..ShiftOut1];
+MuxOut = [MuxOut7..MuxOut0];
+
+Accum = [Accum7..Accum0];
+Flags = [Flags7..Flags0];
+
+EQUATIONS
+
+Flags.CLK = Clock;
+Flags.CLR = Reset;
+Accum.CLK = Clock;
+Accum.CLR = Reset;
+
+" F Block =================================================================
+" Inputs determine function of Accum and Data:
+" FBlockOp[3..0]	Function
+" 0011				not Accum
+" 0101				not Data
+" 0110				Accum xor Data
+" 1100				Accum
+" 1010				Data
+" 1000				Accum and Data
+" 1110				Accum or Data
+
+FBlockOut = (FBlockOp0 & !Accum & !Data) # 
+			(FBlockOp1 & !Accum & Data) #
+			(FBlockOp2 & Accum & !Data) #
+			(FBlockOp3 & Accum & Data);
+
+" Adder ===================================================================
+" Adds FBlock output to Accumulator or lets FBlock output pass through
+
+" CarryIn0 inputs: Carry Flag (Flags3), 
+"				   UseCarry (high for ADC, SBB), 
+"				   FirstCarry (high for DEC, INC, NEG)
+
+CarryIn0 = (UseCarry & Flags3) # (!UseCarry & FirstCarry);
+
+" Sumi       =  Ai $ Bi $ CarryIni;
+" CarryOuti  =  (Ai & Bi) # (CarryIni & (Ai $ Bi));
+" AdderEnable used as load gate for adder. 1 = enable, 0 = disable
+
+AdderOut = (AdderEnable & Accum) $ FBlockOut $ (CarryIn $ Subtract);
+CarryOut = Subtract $ ((AdderEnable & Accum & FBlockOut) # 
+		   ((CarryIn $ Subtract) & ((AdderEnable & Accum) $ FBlockOut)));
+
+" Shifter / Rotator =======================================================
+
+" Mux for low bit:												  ShiftDir (right) -> Function:
+ShiftOut0 = (Accum1 & ShiftDir) #								" 1 -> LSR/ASR/ROR/RRC
+																" ShiftDir, ShiftLow[1..0] -> Function:
+			(Accum7 & !ShiftDir & ShiftLow1 & !ShiftLow0) #		" 010 -> ROL
+			(0 & !ShiftDir & !ShiftLow1 & ShiftLow0) #			" 001 -> ASL/LSL
+			(Flags3 & !ShiftDir & !ShiftLow1 & !ShiftLow0); 	" 000 -> RLC
+
+" Mux for middle bits:											 ShiftDir (right) -> Function:
+ShiftMidOut = ([Accum7..Accum2] & ShiftDir) #					" 1 -> LSR/ASR/ROR/RRC
+			  ([Accum5..Accum0] & !ShiftDir);					" 0 -> LSL/ASL/ROL/RLC
+
+" Mux for high bit:												 ShiftDir, ShiftHigh[1..0] -> Function:
+ShiftOut7 = (Accum0 & ShiftDir & ShiftHigh1 & ShiftHigh0) #		" 111 -> ROR 
+			(Accum6 & !ShiftDir & ShiftHigh1 & ShiftHigh0) # 	" 011 -> ASL/LSL/ROL/RLC
+			(Flags3 & ShiftDir & !ShiftHigh1 & ShiftHigh0) #	" 101 -> RRC
+			(0 & ShiftDir & !ShiftHigh1 & !ShiftHigh0) # 		" 100 -> LSR
+			(Accum7 & ShiftDir & ShiftHigh1 & !ShiftHigh0); 	" 110 -> ASR
+
+" Log carry bit after shift/rot for carry flag calculation
+ShiftCarry = (Accum0 & ShiftDir) # (Accum7 & !ShiftDir);		"carry first bit if right
+																"carry last bit if left
+
+" 2:1 MUX for Shift/Rot and Adder outputs =================================
+
+MuxOut = (AdderOut & SelShiftAdder) #	" 1 -> Select Adder
+		 (ShiftOut & !SelShiftAdder);	" 0 -> Select Shifter/Rotator
+
+" Update Accumulator with result ==========================================
+" AccumWrite gates for updating accumulator (for CMP, TST)
+
+Accum := (MuxOut & AccumWrite) # (Accum & !AccumWrite);
+
+" Flag Calculation ========================================================
+" inputs: UpdFlagSZ, 
+"		  UpdFlagC, 
+"		  UpdFlagV, 
+"		  POPF, 
+"		  SelOverflow (high if RLC/ASL/LSL or adder, low if LSR/ASR/ROR/RRC/ROL)
+
+OverflowFlag = ((Carry7 $ Carry6) & SelOverflow) # 	" Overflow from Adder for: adder and RLC/ASL/LSL
+			   (0 & !SelOverflow) #				 	" Overflow 0 for LSR/ASR/ROR/RRC
+			   (ShiftOut7 $ Accum7)	& !ShiftDir & 
+			   	ShiftLow1 & !SelShiftAdder;		" Overflow for ROL
+
+CarryFlag = (Carry7 & SelShiftAdder) # 				" Carry from Adder
+			(ShiftCarry & !SelShiftAdder); 			" Carry from Shifter/Rotator
+
+NEGEn = (!FBlockOp3 & !FBlockOp2 &
+		  FBlockOp1 & FBlockOp0);
+
+SignFlag = MuxOut7;									" Most significant bit from function result
+
+ZeroFlag = !(MuxOut7 # MuxOut6 # MuxOut5 # MuxOut4 #
+			MuxOut3 # MuxOut2 # MuxOut1 # MuxOut0);
+
+
+Flags0 := (ZeroFlag & UpdFlagSZ & !POPF) # 
+		  (Flags0 & !UpdFlagSZ & !POPF)	#			" Maintain Flag if masked
+		  (Data0 & POPF);							" Pop from stack for POPF function
+
+Flags1 := (SignFlag & UpdFlagSZ & !POPF) #			
+		  (Flags1 & !UpdFlagSZ & !POPF) #			" Maintain Flag if masked
+		  (Data1 & POPF);							" Pop from stack for POPF function
+
+Flags2 := (OverflowFlag & UpdFlagV & !POPF) #
+		  (Flags2 & !UpdFlagV & !POPF) # 			" Maintain flag if masked
+		  (Data2 & POPF);							" Pop from stack for POPF function
+
+Flags3 := (CarryFlag & UpdFlagC & !POPF & !NEGEn) #
+		  (Flags3 & !UpdFlagC & !POPF) #			" Maintain flag if masked
+		  (Data3 & POPF) #							" Pop from stack for POPF function
+		  (!CarryFlag & UpdFlagC & !POPF & NEGEn);	" NEG function
+
+Flags4 := 0;
+Flags5 := (Data5 & POPF) # 
+		  (Flags5 & !POPF);
+Flags6 := 0;
+Flags7 := (Data7 & POPF) # 
+		  (Flags5 & !POPF);
+
+END ALU

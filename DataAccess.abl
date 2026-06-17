@@ -1,0 +1,154 @@
+MODULE      DataAccess
+INTERFACE   (Accum7..Accum0, Offset7..Offset0,
+                       SelSource1..SelSource0, SelInc1..SelInc0, SelPrePost, 
+                       OffsetEnable, SRegEnable, XRegEnable, DataUpdEnable,
+                       Reset, Clock
+                       -> DataAddr7..DataAddr0, XReg7..XReg0, SReg7..SReg0);
+
+TITLE      'Data Access Unit Module'
+
+
+" Description:  This implements a Data Memory Access Unit for
+"               EE/CS 10a.
+"
+" Inputs:       Accum7..Accum0			- 8-bit address
+"				Offset7..Offset0		- 8-bit offset data
+"				SelSource[1..0]			- Select Address source
+"										  00 -> Accumulator
+"										  01 -> X Register
+"										  11 -> S Register
+"										  10 -> Offset
+"				SelInc[1..0]			- Select Inc/Dec function
+"										  00 -> 0 (stay the same)
+"										  01 -> +1
+"										  11 -> -1
+"				SelPrePost				- Select Post-Inc/Dec (0) or Pre-Inc/Dec (1)
+"				OffsetEnable			- Enables offset to be added to address
+"				SRegEnable				- Enables updating S Register
+"				XRegEnable				- Enables updating X Register
+" 				DataUpdEnable			- Enables updating data
+"               Clock    				- system clock
+"				Reset					- system reset (active low)
+"
+" Outputs:      DataAddr[7..0]			- 8-bit data address output
+"				XReg[7..0]				- 8-bit X register output
+"				SReg[7..0]				- 8-bit S register output
+
+
+" Revision History:
+" 03/14/26	 Joseph Zhou  Initial Version
+" 03/17/26   Joseph Zhou  Working Version
+
+
+" Pin/Signal Declarations
+
+" Inputs ==========================================================================
+
+Accum7..Accum0			pin;
+Offset7..Offset0		pin;
+
+SelSource1..SelSource0	pin;
+SelInc1..SelInc0		pin;
+SelPrePost				pin;
+OffsetEnable			pin;
+SRegEnable				pin;
+XRegEnable				pin;
+DataUpdEnable			pin;
+
+Reset					pin;
+Clock					pin;
+
+" Intermediate Terms ==============================================================
+
+AddressOut7..AddressOut0					node;
+IncDecOut7..IncDecOut0						node;
+IncDecCarry7..IncDecCarry0					node;
+IncDecAdder7..IncDecAdder0					node;
+PrePostOut7..PrePostOut0					node;
+AddressOffsetAdder7..AddressOffsetAdder0	node;
+AddressOffsetCarry7..AddressOffsetCarry0	node;
+
+" Outputs
+
+DataAddr7..DataAddr0	pin;
+XReg7..XReg0			pin ISTYPE 'REG';
+SReg7..SReg0			pin ISTYPE 'REG';
+
+" Vectors =========================================================================
+
+Accum = [Accum7..Accum0];
+Offset = [Offset7..Offset0];
+
+AddressOut = [AddressOut7..AddressOut0];
+IncDecOut = [IncDecOut7..IncDecOut0];
+IncDecAdder = [IncDecAdder7..IncDecAdder0];
+IncDecCarryIn = [IncDecCarry6..IncDecCarry0, 0];
+IncDecCarryOut = [IncDecCarry7..IncDecCarry0];
+PrePostOut = [PrePostOut7..PrePostOut0];
+AddressOffsetAdder = [AddressOffsetAdder7..AddressOffsetAdder0];
+AddressOffsetCarryIn = [AddressOffsetCarry6..AddressOffsetCarry0, 0];
+AddressOffsetCarryOut = [AddressOffsetCarry7..AddressOffsetCarry0];
+
+
+DataAddr = [DataAddr7..DataAddr0];
+XReg = [XReg7..XReg0];
+SReg = [SReg7..SReg0];
+
+" Constants =======================================================================
+
+ONE = [0, 0, 0, 0, 0, 0, 0, 1];
+ONES = [1, 1, 1, 1, 1, 1, 1, 1];
+
+
+EQUATIONS "========================================================================
+
+XReg.CLK = Clock;
+XReg.CLR = Reset;
+SReg.CLK = Clock;
+SReg.CLR = Reset;
+
+" Address Source and Inc/Dec Muxes ================================================
+
+AddressOut = (Accum & !SelSource1 & !SelSource0) # 	" select (m)
+			 (XReg & !SelSource1 & SelSource0) #	" select X
+			 (SReg & SelSource1 & SelSource0) #		" select S
+			 (Offset & SelSource1 & !SelSource0);	" select k
+
+IncDecOut = (0 & !SelInc1 & !SelInc0) #				" increment
+			(ONE & !SelInc1 & SelInc0) #			" stay
+			(ONES & SelInc1 & SelInc0);				" decrement
+
+" Inc/Dec Full Adder ==============================================================
+
+" Full adder for adding IncDecOut and AddressOut
+IncDecAdder = AddressOut $ IncDecOut $ IncDecCarryIn;
+IncDecCarryOut = (AddressOut & IncDecOut) # 
+				 (IncDecCarryIn & (AddressOut $ IncDecOut));
+
+" Pre/Post Select ==================================================================
+
+PrePostOut = (IncDecAdder & SelPrePost) # (AddressOut & !SelPrePost);
+
+" Address and Offset Adder =========================================================
+
+" Full adder for adding PrePostOut and Offset
+" OffsetEnable gates for adding to offset or nothing
+AddressOffsetAdder = PrePostOut $ (Offset & OffsetEnable) $ AddressOffsetCarryIn;
+AddressOffsetCarryOut = (PrePostOut & (Offset & OffsetEnable)) #
+						(AddressOffsetCarryIn & 
+						(PrePostOut $ (Offset & OffsetEnable)));
+
+" Write to Data Address Register ===================================================
+
+DataAddr = (AddressOffsetAdder & DataUpdEnable) # 	" Write to data address register
+		   (0 & !DataUpdEnable);					" Hold
+
+" Write to X and S Registers =======================================================
+
+XReg := (IncDecAdder & XRegEnable) # 	" write to X register
+	   (XReg & !XRegEnable);			" hold
+
+SReg := (IncDecAdder & SRegEnable) # 	" write to S register
+	   (SReg & !SRegEnable);			" hold
+
+END  DataAccess

@@ -1,0 +1,122 @@
+MODULE      PAU
+INTERFACE   (Offset7..Offset0, Direct12..Direct0,
+                          DirectJMP, High, Low, Increment, Hold, RelativeJMP,
+                          Reset, Clock
+                          -> ProgAddr12..ProgAddr0, PC12..PC0);
+
+TITLE      'Program Access Unit Module'
+
+
+" Description:  This implements a Program Memory Access Unit for
+"               EE/CS 10a homework 6. This PAU can update the 
+"				program counter to an immediate value, add an
+"				offset, hold the program counter, or load the
+"				low 8 or high 5 bits of the program counter.
+"
+" Inputs:       Offset7..Offset0		- 8-bit data from data bus
+"				Direct12..Direct0		- 13-bit or 8-bit address
+"               Clock    				- system clock
+"				Reset					- system reset
+"
+" Control
+" Inputs:		DirectJMP -> Direct Jump		- Switch 0
+" 				High -> Load High byte			- Switch 1
+" 				Low -> Load Low byte			- Switch 2
+" 				Increment -> Increment by 1		- Switch 3
+" 				Hold -> Hold					- Switch 4
+" 				RelativeJMP -> Relative Jump	- Switch 5
+" 				(Only one control switched on at a time)
+"
+" Outputs:      ProgAddr12..ProgAddr0	- program address output from adder
+"				PC12..PC0				- current program counter address
+
+" Revision History:
+" 02/21/26	 Joseph Zhou  Initial Version
+" 03/03/26	 Joseph Zhou  Working Version
+
+
+" Pin/Signal Declarations
+
+" Inputs
+
+Offset7..Offset0		pin;
+Direct12..Direct0		pin;
+DirectJMP				pin;
+High					pin;
+Low 					pin;
+Increment 				pin;
+Hold 					pin;
+RelativeJMP 			pin;
+Reset					pin;
+Clock					pin;
+
+" Intermediate Terms
+
+SelectOut12..SelectOut0 			node;					" Source selected based on control inputs
+CarryIn12..CarryIn0					node;					" Carry in for summer
+PCControl12..PCControl0				node;					" Enables PC for High, Increment,
+															" Hold, and RelativeJMP functions
+PCSelXOR12..PCSelXOR0				node ISTYPE 'KEEP';		" Alias for meeting size constraints
+
+" Outputs
+
+ProgAddr12..ProgAddr0	pin;
+PC12..PC0				pin		ISTYPE	'REG,KEEP';
+
+" Vectors
+
+Offset = [Offset7, Offset7, Offset7, Offset7, 
+		  Offset7, Offset7..Offset0];			"13-bit sign extended offset
+Direct = [Direct12..Direct0];					"13-bit direct address for jump
+ONE = [0,0,0,0,0,0,0,0,0,0,0,0,1];				"Increment vector
+DataLow = [0,0,0,0,0, Offset7..Offset0];		"13-bit zero-extended 
+												"	low byte for RTS/CALL
+DataHigh = [Offset4..Offset0, 					"13-bit zero-padded 
+			0,0,0,0,0,0,0,0];					"	high byte for RTS/CALL
+
+PC = [PC12..PC0];
+ProgAddr = [ProgAddr12..ProgAddr0];
+SelectOut = [SelectOut12..SelectOut0];
+CarryOut = [CarryIn12..CarryIn0];			" CarryOut output depends on 
+											"	previous CarryOut (CarryIn)
+CarryIn = [CarryIn11..CarryIn0, 0];			" CarryIn of lowest bit is 0.
+PCControl = [PCControl12..PCControl0];
+PCSelXOR = [PCSelXOR12..PCSelXOR0];	
+
+EQUATIONS
+
+PC.CLR = Reset;
+PC.CLK = Clock;
+PCControl = PC & !(DirectJMP # Low);	"DirectJMP high means Direct source is multiplexed
+										"Low high means Load Low is multiplexed
+										"- Direct and Load Low are the only sources 
+										"that don't need PC loading
+PCSelXOR = PCControl $ SelectOut;		"Equation shortcut to meet collapsing constraints
+
+" Source Control
+" Selects the source to sum based on control inputs
+SelectOut = (Direct & DirectJMP) # 
+			(DataHigh & High) # 
+			(DataLow & Low) # 
+			(ONE & Increment) # 
+			(0 & Hold) # 
+			(Offset & RelativeJMP);
+
+" Summer
+" Sums Program Counter and selected source when performing 
+"	relative jump, high byte load, increment, or hold. 
+" Sums Zero to selected source when performing direct jump or low byte load.
+"
+" CarryIn of lowest bit is 0.
+" Otherwise:
+" Sumi       =  Ai $ Bi $ CarryIni;
+" CarryOuti  =  (Ai & Bi) # (CarryIni & (Ai $ Bi));
+
+CarryOut = (PCControl & 
+			SelectOut) #
+			((PCSelXOR) & CarryIn);
+
+PC := PCSelXOR $ CarryIn;
+ProgAddr = PC;					"Program adder is same as program counter here
+
+END  PAU

@@ -1,0 +1,789 @@
+MODULE 			ControlUnit
+INTERFACE		(ALUFlags7..ALUFlags0, ProgramDB15..ProgramDB0, Reset, Clock
+				-> ReadSig, WriteSig, IOSig, 
+
+				   SelSource1..SelSource0, SelInc1..SelInc0, SelPrePost, 
+				   OffsetEnable, SRegEnable, XRegEnable, DataUpdEnable, 		" DAU controls
+
+				   DirectJMP, High, Low, Increment, Hold, RelativeJMP, 			" PAU Controls
+
+				   FBlockOp0..FBlockOp3, UseCarry, Subtract, FirstCarry,
+                   AdderEnable, ShiftLow1..ShiftLow0, ShiftHigh1..ShiftHigh0,
+                   ShiftDir, SelShiftAdder, AccumWrite, ALUControlPOPF, UpdFlagSZ,
+                   UpdFlagC, UpdFlagV, SelOverflow,								" ALU Controls
+
+                   ALUSel1, ALUSel0,											" ALU Data select
+                   PAUSel,														" PAU Data select
+                   DataDBSel1, DataDBSel0,										" Data Data Bus select
+                 
+                   DAUData7..DAUData0, PAUData12..PAUData0, ALUData7..ALUData0, IR15..IR0, 
+                   StateBit1, StateBit0)
+
+TITLE			'Control Unit for CPU'
+
+
+" Description:  This implements a Control Unit for homework #10 of
+"               EE/CS 10a. This device intakes program data, decodes
+"				the instruction register (IR), provides control and
+"				data signals to the ALU, DAU, and PAU, and read,
+"				write, and input/output signls to support external
+"				memory. The instruction register is decoded using 
+"				bit decoding plus a small amount of hard-coded
+" 				instruction register and is turned into control signals 
+"				with combinational logic. A moore finite state machine is
+"				also implemented to accomodate multi-cycle operations like
+"				RTS and CALL.
+"
+" Inputs:       ALUFlags7..ALUFlags0			- 8-bit flag register from ALU
+"				ProgramDB15..ProgramDB0			- 16-bit instruction
+"				
+"               Clock    						- system clock
+"				Reset							- system reset (active low)		
+"
+" Outputs:      ReadSig							- signal to read external memory
+"				WriteSig						- signal to write to external memory
+"				IOSig							- signal to enable reading and writing to IO space
+"				
+" 				--------- DAU Control signals ----------
+"				SelSource1..SelSource0		- Select Address source
+"										  	  00 -> Accumulator
+"											  01 -> X Register
+"											  11 -> S Register
+"											  10 -> Offset
+"				SelInc1..SelInc0			- Select Inc/Dec function
+"										 	 00 -> 0 (stay the same)
+"										 	 01 -> +1
+"										 	 11 -> -1
+"				SelPrePost					- Select Post-Inc/Dec (0) or Pre-Inc/Dec (1)
+"				OffsetEnable 				- Enables offset to be added to address
+"				SRegEnable					- Enables updating S Register
+"				XRegEnable					- Enables updating X Register
+"				DataUpdEnable 				- Enables updating data
+"
+"				--------- PAU Control signals ----------
+" 				DirectJMP					- Direct Branch
+"				High 						- Load High Byte for RTS
+"				Low 						- Load Low Byte for RTS
+"				Increment  					- Increment by +1
+"				Hold 						- Keep Program Address constant
+"				RelativeJMP 				- Relative Branch
+"				
+" 				--------- ALU Control signals ----------
+"				FBlockOp0..FBlockOp3 		- Selects FBlock output function
+" 											  Inputs determine function of Accum and Data:
+"											   FBlockOp[3..0]	Function
+"											   0000				0
+"											   0011				not Accum
+"											   0101				not Data
+"											   0110				Accum xor Data
+"											   1100				Accum
+"											   1010				Data
+"											   1000				Accum and Data
+"											   1110				Accum or Data
+"				UseCarry 					- Adder uses carry flag
+"				Subtract					- Adder performs subtraction
+"				FirstCarry					- Always feeds first carry bit into adder (for INC, NEG, DEC)
+"               AdderEnable					- FBlock does not pass through Adder block
+"               ShiftLow1..ShiftLow0		- Shifter/Rotator low bit selecter
+"               ShiftHigh1..ShiftHigh0 		- Shifter/Rotator high bit selecter
+"               ShiftDir 					- Shifter/Rotator direction selecter (high -> right)
+"               SelShiftAdder  				- Selects either Shifter/Rotator or Adder result
+"               AccumWrite					- Write result to accumulator
+"               ALUControlPOPF				- Pops stack to flags
+"               UpdFlagSZ					- Enabler for Sign and Zero flags
+"               UpdFlagC					- Enabler for Carry flag
+"               UpdFlagV 					- Enabler for Overflow flag
+"               SelOverflow					- Selects overflow output (high -> adder or RLC/ASL/LSL)
+" 
+"				ALUSel1						- ALU data multiplexer control high bit
+" 				ALUSel0						- ALU data multiplexer control low bit
+"				- Multiplexer control signals to select ALU data signals based on instruction
+"				- ALUSel1	ALUSel0		Source
+"				- 1 		0 			X Register
+"				- 1 		1 			S Register
+"				- 0 		0 			Data data bus
+"				- 0 		1 			Immediate
+"
+" 				PAUSel						- PAU data multiplexer control bit
+"				- Multiplexer control signal to select PAU data signals based on instruction
+"				- PAUSel1	Source
+" 				- 1 		Data data bus
+" 				- 0 		IR
+" 				
+"				DataDBSel1					- Data data bus multiplexer control high bit
+" 				DataDBSel0					- DAU data bus multiplexer control low bit
+"				- Multiplexer control signals to select Data data bus signals based on instruction
+" 				- DataDBSel1 	DataDBSel0		Source
+" 				- 1 			0 				PC high bits
+" 				- 1 			1 				PC low bits
+" 				- 0 			0 				Accumulator
+" 				- 0 			1 				Flags
+"
+"				DAUData7..DAUData0			- DAU Data Output
+"				PAUData12..PAUData0			- PAU Data Output
+"				ALUData7..ALUData0			- ALU Data Output
+" 				IR15..IR0 					- Instruction Register for current instruction
+"
+"				XReg[7..0]					- 8-bit X register
+"				SReg[7..0]					- 8-bit S register
+"				
+"				StateBit1					- High bit of the representation for the current state of FSM 
+"				StateBit0					- Low bit of the representation for the current state of FSM
+" 				- Represents the state of the FSM based on current inputs
+"				StateBit1		StateBit0 		State
+"				0 				0 				Idle
+"				0 				1 				STATE1
+"				1 				1 				STATE2
+"				1 				0 				STATE3
+
+
+" Revision History:
+" 03/18/26	 Joseph Zhou  Initial Version and bit decoding complete
+" 03/19/26	 Joseph Zhou  Control and data signals written
+" 03/20/26   Joseph Zhou  Working Version + Comments
+" 03/21/26   Joseph Zhou  Shift, Index, Negate, and IO Extra Credit Functions working
+" 03/21/26	 Joseph Zhou  Added Moore Finite State machine for RTS and CALL
+" 03/21/26   Joseph Zhou  Working Version
+
+
+" Pin/Signal Declarations
+
+" Inputs ==========================================================================
+
+ALUFlags7..ALUFlags0		pin;
+ProgramDB15..ProgramDB0		pin;
+Clock						pin;
+Reset 						pin;
+
+" Outputs =========================================================================
+
+ReadSig						pin;
+WriteSig					pin;
+IOSig						pin;
+
+" DAU Controls
+SelSource1..SelSource0 		pin;
+SelInc1..SelInc0			pin;
+SelPrePost					pin;
+OffsetEnable				pin;
+SRegEnable					pin;
+XRegEnable					pin;
+DataUpdEnable				pin;
+
+" PAU Controls
+DirectJMP					pin;
+High 						pin;
+Low 						pin;
+Increment 					pin;
+Hold 						pin;
+RelativeJMP 				pin;
+
+"ALU Controls
+FBlockOp0..FBlockOp3		pin;
+UseCarry					pin;
+Subtract					pin;
+FirstCarry					pin;
+AdderEnable					pin;
+ShiftLow1..ShiftLow0		pin;
+ShiftHigh1..ShiftHigh0		pin;
+ShiftDir					pin;
+SelShiftAdder				pin;
+AccumWrite					pin;
+ALUControlPOPF 				pin;
+UpdFlagSZ 					pin;
+UpdFlagC 					pin;
+UpdFlagV 					pin;
+SelOverflow 				pin;
+
+DAUData7..DAUData0			pin;
+PAUData12..PAUData0			pin;
+ALUData7..ALUData0			pin;
+IR15..IR0					pin ISTYPE 'REG';
+
+ALUSel1						pin;
+ALUSel0						pin;
+PAUSel						pin;
+DataDBSel1					pin;
+DataDBSel0					pin;
+
+StateBit1					pin ISTYPE 'REG';
+StateBit0					pin ISTYPE 'REG';
+
+" Intermediates ===================================================================
+
+" ALU Instructions
+" Each Variable Enables Program Instructions for the respective ALU function named
+
+ADC_ADCI			node;
+ADD_ADDI			node;
+AND_ANDI			node;
+ASR 				node;
+CMP_CMPI			node;
+DEC 				node;
+INC					node;
+LSL					node;
+LSR					node;
+NEG					node;
+NOT					node;
+OR_ORI				node;
+RLC					node;
+ROL					node;
+ROR					node;
+RRC					node;
+SBB_SBBI			node;
+SUB_SUBI			node;
+TST_TSTI			node;
+XOR_XORI			node;
+
+" Index Register Instructions
+" Each Variable Enables Program Instructions for the respective index register function named
+
+TAX					node;
+TXA					node;
+INX					node;
+DEX					node;
+TAS					node;
+TSA					node;
+INS					node;
+DES					node;
+
+" Load and Store Instructions
+" Each variable enables program instructions for the respective load and store function named
+
+LDI					node;
+LDD					node;
+LDX					node;
+LDXPostInc			node;
+LDXPostDec			node;
+LDXPreInc			node;
+LDXPreDec			node;
+LDS					node;
+LDSPostInc			node;
+LDSPostDec			node;
+LDSPreInc			node;
+LDSPreDec			node;
+STD					node;
+STX					node;
+STXPostInc			node;
+STXPostDec			node;
+STXPreInc			node;
+STXPreDec			node;
+STS					node;
+STSPostInc			node;
+STSPostDec			node;
+STSPreInc			node;
+STSPreDec			node;
+
+" Subroutine and Stack Instructions
+" Each variable enables program instructions for the respective stack/subroutine function named
+
+CALL 				node;
+RTS 				node;
+POPF				node;
+PUSHF	 			node;
+
+" I/O Instructions
+" Each variable enables program instructions for the respective I/O space function named
+IOIn				node;
+IOOut				node;
+
+" No operation instruction - enables no operation
+NOP					node;
+
+
+ALUDisable 			node;	" runs NOP function for certain functions using ALU
+DAUDisable			node;	" keeps dau controls constant for certain functions
+
+CarryFlag			node;	" Carry flag alias
+OverflowFlag		node;	" Overflow flag alias
+SignFlag			node;	" Sign flag alias
+ZeroFlag			node;	" Zero flag alias
+UserFlag			node;	" User flag alias
+
+JMPRelative			node;	" Enables relative jump for certain functions
+JMPDirect			node;	" Enables direction jump for certain functions
+
+PAUHold 			node; 	" Not used in HW 9
+PAUIncrement 		node; 	" Enables usual increment for program address when not branching
+
+SRegInstructions		node;	" Alias for ALU instructions requiring S register
+XRegInstructions		node;	" Alias for ALU instructions requiring X register
+AbsoluteInstructions	node;	" Alias for ALU instructions requiring absolute memory
+DAUALUInstructions		node;	" Alias for list of ALU instructions
+
+RTSIdle				node;	" Enabled when RTS is in idle state
+RTSEn1				node;	" Enabled when RTS is in state 1
+RTSEn2				node;	" Enabled when RTS is in state 2
+CALLIdle			node;	" Enabled when CALL is in idle state
+CALLEn1				node;	" Enabled when CALL is in state 1
+CALLEn2				node;	" Enabled when CALL is in state 2
+CALLEn3				node;	" Enabled when CALL is in state 3
+
+HoldIR				node;   " Enabled when in middle of CALL or RTS
+
+" Vectors =========================================================================
+
+ProgramDB = [ProgramDB15..ProgramDB0];		
+IR = [IR15..IR0];
+
+" Data signal busses
+ALUData = [ALUData7..ALUData0];
+PAUData = [PAUData12..PAUData0];
+DAUData = [DAUData7..DAUData0];
+
+" Control signal busses
+ALUControl = [FBlockOp0..FBlockOp3, UseCarry, Subtract, FirstCarry,
+              AdderEnable, ShiftLow1..ShiftLow0, ShiftHigh1..ShiftHigh0,
+              ShiftDir, SelShiftAdder, AccumWrite, ALUControlPOPF, UpdFlagSZ,
+              UpdFlagC, UpdFlagV, SelOverflow];
+PAUControl = [DirectJMP, High, Low, Increment, Hold, RelativeJMP];
+DAUControl = [SelSource1..SelSource0, SelInc1..SelInc0, SelPrePost, 
+			  OffsetEnable, SRegEnable, XRegEnable, DataUpdEnable];
+
+" ALU Control Signal constants ====================================================
+" Vectors representing control signals for ALU functions
+
+ControlADC = [0,1,0,1,1,0,0,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlADD = [0,1,0,1,0,0,0,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlAND = [0,0,0,1,0,0,0,0,0,0,0,0,0,1,1,0,1,0,0,0];
+ControlASR = [0,0,0,0,0,0,0,0,0,0,1,0,1,0,1,0,1,1,1,1];
+ControlCMP = [1,0,1,0,0,1,0,1,0,0,0,0,0,1,0,0,1,1,1,1];
+ControlDEC = [1,1,1,1,0,1,1,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlINC = [0,0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlLSL = [0,0,1,1,0,0,0,1,0,1,1,1,0,0,1,0,1,1,1,1];
+ControlLSR = [0,0,0,0,0,0,0,0,0,0,0,0,1,0,1,0,1,1,1,0];
+ControlNEG = [1,1,0,0,0,0,1,0,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlNOT = [1,1,0,0,0,0,0,0,0,0,0,0,0,1,1,0,1,0,0,0];
+ControlOR = [0,1,1,1,0,0,0,0,0,0,0,0,0,1,1,0,1,0,0,0];
+ControlRLC = [0,0,1,1,1,0,0,1,0,0,1,1,0,0,1,0,1,1,1,1];
+ControlROL = [0,0,0,0,0,0,0,0,1,0,1,1,0,0,1,0,1,1,1,0];
+ControlROR = [0,0,0,0,0,0,0,0,0,0,1,1,1,0,1,0,1,1,1,0];
+ControlRRC = [0,0,0,0,0,0,0,0,0,0,0,1,1,0,1,0,1,1,1,0];
+ControlSBB = [1,0,1,0,1,1,0,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlSUB = [1,0,1,0,0,1,0,1,0,0,0,0,0,1,1,0,1,1,1,1];
+ControlTST = [0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0,1,0,0,0];
+ControlXOR = [0,1,1,0,0,0,0,0,0,0,0,0,0,1,1,0,1,0,0,0];
+ControlLD_ALU = [0,1,0,1,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0];
+ControlPOPF = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0];
+ControlALUNOP = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+
+" PAU Control Signal constants ====================================================
+" Vectors representing control signals for PAU functions
+
+ControlJMPDir = [1,0,0,0,0,0];
+ControlJMPRel = [0,0,0,0,0,1];
+ControlPAUHold = [0,0,0,0,1,0];
+ControlPAUIncrement = [0,0,0,1,0,0];
+ControlPAUHighRTS = [0,1,0,0,0,0];
+ControlPAULowRTS = [0,0,1,0,0,0];
+
+" DAU Control Signal constants ====================================================
+" Vectors representing control signals for DAU functions
+
+ControlLDD = [1,0,0,0,0,0,0,0,1];
+ControlLDXOffset = [0,1,0,0,0,1,0,0,1];
+ControlLDPostIncXOffset = [0,1,0,1,0,1,0,1,1];
+ControlLDPostDecXOffset = [0,1,1,1,0,1,0,1,1];
+ControlLDPreIncXOffset = [0,1,0,1,1,1,0,1,1];
+ControlLDPreDecXOffset = [0,1,1,1,1,1,0,1,1];
+ControlLDSOffset = [1,1,0,0,0,1,0,0,1];
+ControlLDPostIncSOffset = [1,1,0,1,0,1,1,0,1];
+ControlLDPostDecSOffset = [1,1,1,1,0,1,1,0,1];
+ControlLDPreIncSOffset = [1,1,0,1,1,1,1,0,1];
+ControlLDPreDecSOffset = [1,1,1,1,1,1,1,0,1];
+ControlSTD = [1,0,0,0,0,0,0,0,1];
+ControlSTXOffset = [0,1,0,0,0,1,0,1,1];
+ControlSTPostIncXOffset = [0,1,0,1,0,1,0,1,1];
+ControlSTPostDecXOffset = [0,1,1,1,0,1,0,1,1];
+ControlSTPreIncXOffset = [0,1,0,1,1,1,0,1,1];
+ControlSTPreDecXOffset = [0,1,1,1,1,1,0,1,1];
+ControlSTSOffset = [1,1,0,0,0,1,1,0,1];
+ControlSTPostIncSOffset = [1,1,0,1,0,1,1,0,1];
+ControlSTPostDecSOffset = [1,1,1,1,0,1,1,0,1];
+ControlSTPreIncSOffset = [1,1,0,1,1,1,1,0,1];
+ControlSTPreDecSOffset = [1,1,1,1,1,1,1,0,1];
+
+ControlTAX = [0,0,0,0,0,0,0,1,0];
+ControlTXA = [0,1,0,0,0,0,0,0,1];
+ControlINX = [0,1,0,1,1,0,0,1,0];
+ControlDEX = [0,1,1,1,1,0,0,1,0];
+ControlTAS = [0,0,0,0,0,0,1,0,0];
+ControlTSA = [1,1,0,0,0,0,0,0,1];
+ControlINS = [1,1,0,1,1,0,1,0,0];
+ControlDES = [1,1,1,1,1,0,1,0,0];
+ControlDAUNOP = [1,1,1,1,1,1,0,0,0];
+
+" Finite state machine State representations ======================================
+
+Idle = [0, 0];
+STATE1 = [0, 1];
+STATE2 = [1, 1];
+STATE3 = [1, 0];
+
+EQUATIONS "========================================================================
+
+IR.CLK = Clock;
+IR.CLR = Reset;
+StateBit1.CLK = Clock;
+StateBit1.CLR = Reset;
+StateBit0.CLK = Clock;
+StateBit0.CLR = Reset;
+
+" Hold IR when CALL or RTS is running
+HoldIR = CALLEn1 # CALLIdle # CALLEn2 # RTSEn1 # RTSIdle;
+
+IR := (ProgramDB & !HoldIR) # 	" Latch IR to program data bus every rising clock edge
+	  (IR & HoldIR);			" Hold IR
+
+" Bit Decoding calculations for CPU instructions from instruction register
+
+ADC_ADCI = (!IR15 & IR13 & !IR12 & !IR11 & !IR10);
+ADD_ADDI = (!IR15 & IR14 & IR13 & !IR12 & IR11 & !IR10);
+AND_ANDI = (!IR15 & IR14 & !IR13 & !IR11 & IR10);
+ASR = (!IR15 & IR14 & IR13 & IR12 & !IR11 & !IR10 & !IR1 & IR0);
+CMP_CMPI = (!IR15 & !IR14 & IR13 & !IR10);
+DEC = (!IR15 & IR14 & IR13 & IR12 & IR11 & !IR10);
+INC = (!IR15 & !IR14 & !IR12 & !IR10 & !IR9);
+LSL = (!IR15 & IR14 & !IR13 & IR12 & IR11);
+LSR = (!IR15 & IR14 & IR13 & IR12 & !IR11 & !IR10 & !IR1 & !IR0);
+NEG = (!IR15 & !IR14 & IR13 & !IR12 & !IR11);
+NOT = (!IR15 & !IR14 & IR13 & !IR12 & IR11);
+OR_ORI = (!IR15 & IR14 & IR13 & IR12 & !IR11 & IR10);
+RLC = (!IR15 & IR14 & !IR13 & !IR11 & !IR10 & !IR9 & !IR8);
+ROL = (!IR15 & IR14 & !IR13 & !IR10 & IR9);
+ROR = (!IR15 & IR14 & IR13 & IR12 & !IR10 & IR1 & !IR0);
+RRC = (!IR15 & IR14 & IR13 & IR12 & !IR10 & IR1 & IR0);
+SBB_SBBI = (!IR15 & !IR14 & IR11 & !IR10);
+SUB_SUBI = (!IR15 & !IR14 & !IR13 & IR12 & !IR11);
+TST_TSTI = (!IR15 & IR14 & !IR13 & IR11 & IR10);
+XOR_XORI = (!IR15 & !IR14 & IR13 & IR12 & IR10);
+
+TAX = (!IR15 & !IR14 & !IR13 & !IR12 & IR9 & IR7 & !IR6);
+TXA = (!IR15 & IR14 & IR13 & !IR12 & IR10 & IR0);
+INX = (!IR15 & !IR14 & !IR13 & !IR12 & !IR11 & !IR9 & IR8);
+DEX = (!IR15 & !IR14 & !IR13 & !IR12 & IR11 & !IR9 & IR8);
+TAS = (!IR15 & !IR14 & !IR13 & !IR12 & IR4);
+TSA = (!IR15 & IR14 & IR13 & !IR12 & IR10 & !IR0);
+INS = (!IR15 & !IR14 & !IR13 & !IR12 & !IR11 & !IR8 & IR6);
+DES = (!IR15 & !IR14 & !IR13 & !IR12 & IR11 & !IR8 & IR6);
+
+LDI 		= (IR15 & !IR14 & IR11 & !IR10 & !IR9 & IR8);
+LDD 		= (IR15 & !IR14 & !IR13 & !IR12 & !IR11 & !IR10 & !IR9 & !IR8);
+LDX 		= (IR15 & !IR14 & !IR13 & IR12 & !IR11 & IR10 & IR9 & IR8);
+LDXPostInc 	= (IR15 & !IR14 & !IR13 & IR12 & !IR11 & IR10 & IR9 & !IR8);	
+LDXPostDec	= (IR15 & !IR14 & !IR13 & IR12 & IR11 & IR10 & IR9 & !IR8);
+LDXPreInc	= (IR15 & !IR14 & !IR13 & !IR12 & !IR11 & IR10 & IR9 & !IR8); 
+LDXPreDec	= (IR15 & !IR14 & !IR13 & !IR12 & IR11 & IR10 & IR9 & !IR8); 
+LDS 		= (IR15 & !IR14 & !IR13 & IR12 & !IR11 & !IR10 & IR9 & IR8); 
+LDSPostInc	= (IR15 & !IR14 & !IR13 & IR12 & !IR11 & !IR10 & IR9 & !IR8);
+LDSPostDec	= (IR15 & !IR14 & !IR13 & IR12 & IR11 & !IR10 & IR9 & !IR8); 
+LDSPreInc	= (IR15 & !IR14 & !IR13 & !IR12 & !IR11 & !IR10 & IR9 & !IR8); 
+LDSPreDec	= (IR15 & !IR14 & !IR13 & !IR12 & IR11 & !IR10 & IR9 & !IR8); 
+
+STD 		= (IR15 & !IR14 & IR13 & !IR12 & !IR11 & !IR10 & !IR9 & !IR8);
+STX 		= (IR15 & !IR14 & IR13 & IR12 & !IR11 & IR10 & IR9 & IR8);
+STXPostInc 	= (IR15 & !IR14 & IR13 & IR12 & !IR11 & IR10 & IR9 & !IR8);	
+STXPostDec 	= (IR15 & !IR14 & IR13 & IR12 & IR11 & IR10 & IR9 & !IR8);
+STXPreInc	= (IR15 & !IR14 & IR13 & !IR12 & !IR11 & IR10 & IR9 & !IR8);
+STXPreDec 	= (IR15 & !IR14 & IR13 & !IR12 & IR11 & IR10 & IR9 & !IR8); 
+STS 		= (IR15 & !IR14 & IR13 & IR12 & !IR11 & !IR10 & IR9 & IR8); 
+STSPostInc 	= (IR15 & !IR14 & IR13 & IR12 & !IR11 & !IR10 & IR9 & !IR8);
+STSPostDec 	= (IR15 & !IR14 & IR13 & IR12 & IR11 & !IR10 & IR9 & !IR8); 
+STSPreInc 	= (IR15 & !IR14 & IR13 & !IR12 & !IR11 & !IR10 & IR9 & !IR8); 
+STSPreDec 	= (IR15 & !IR14 & IR13 & !IR12 & IR11 & !IR10 & IR9 & !IR8); 
+
+POPF = !IR15 & !IR14 & !IR13 & !IR12 & !IR11 & !IR10 & IR9 & !IR8 & !IR7 &
+	   !IR6 & !IR5 & !IR4 & !IR3 & !IR2 & !IR1 & !IR0;
+PUSHF = !IR15 & !IR14 & !IR13 & !IR12 & IR11 & IR10 & IR9 & !IR8 & !IR7 &
+	    !IR6 & !IR5 & !IR4 & !IR3 & !IR2 & !IR1 & !IR0;
+
+IOIn = (IR15 & !IR14 & !IR13 & IR12 & !IR11 & !IR9);
+IOOut = (IR15 & !IR14 & IR13 & IR12 & !IR11 & !IR9);
+
+NOP = (!IR15 & !IR14 & !IR13 & IR12 & IR11 & IR10 & IR9 & IR8 & IR7 & !IR6 & 
+	   !IR5 & !IR4 & !IR3 & !IR2 & !IR1 & !IR0);
+
+CALL = (IR15 & IR14 & IR13);
+RTS = (!IR15 & !IR14 & IR12 & IR11 & IR10 & !IR7);
+
+" Finite State Machine Output calculations
+RTSIdle = RTS & !StateBit1 & !StateBit0;	" RTS at idle state
+RTSEn1 = RTS & !StateBit1 & StateBit0;		" RTS at state 1
+RTSEn2 = RTS & StateBit1 & StateBit0;		" RTS at state 2
+CALLIdle = CALL & !StateBit1 & !StateBit0;	" CALL at idle state
+CALLEn1 = CALL & !StateBit1 & StateBit0;	" CALL at state 1
+CALLEn2 = CALL & StateBit1 & StateBit0;		" CALL at state 2
+CALLEn3 = CALL & StateBit1 & !StateBit0;	" CALL at state 3
+
+" Read Signal =====================================================================
+" Calculation for read signal 
+" Functions that set read signal: 	LDD, LD, POPF, ADC, ADD, AND, 
+"								  	CMP, OR, SBB, SUB, TST, XOR, IN, RTS (state 1/2)
+
+ReadSig = 	LDD # 
+			LDX # LDXPostInc # LDXPreInc # LDXPostDec # LDXPreDec #
+			LDS # LDSPostInc # LDSPreInc # LDSPostDec # LDSPreDec #
+			POPF #
+			(ADC_ADCI & !(IR9 & IR8)) #									" ADC
+			(ADD_ADDI & !(IR9 & IR8)) #									" ADD
+			(AND_ANDI & !(IR9 & IR8)) #									" AND
+			(CMP_CMPI & !(IR9 & IR8)) #									" CMP
+			(OR_ORI & !(IR9 & IR8)) #									" OR
+			(SBB_SBBI & !(IR9 & IR8)) #									" SBB
+			(SUB_SUBI & !(IR9 & IR8)) #									" SUB
+			(TST_TSTI & !(IR9 & IR8)) #									" TST
+			(XOR_XORI & !(IR9 & IR8)) #									" XOR
+			IOIn # 														" IN
+			RTSEn1 #													" RTS state 1
+			RTSIdle;													" RTS state 0
+
+" Write Signal ====================================================================
+" Calculation for write signal
+" Functions that set write signal:	STD, ST, PUSHF, OUT, CALL (state 1/2)
+
+WriteSig = STD #
+		   STX # STXPostInc # STXPostDec # STXPreInc # STXPreDec #
+		   STS # STSPostInc # STSPostDec # STSPreInc # STSPreDec #
+		   PUSHF #
+		   IOOut #
+		   CALLEn1 #
+		   CALLEn2;
+
+" IO Signal =======================================================================
+" Calculation for IO signal
+" Functions that set IO signal: IN, OUT
+
+IOSig = IOIn # IOOut;
+
+" ALU Instruction Decoding ========================================================
+" ALUControl returns control signals for ALU based on program instructions read.
+
+" No ALU changes for NOP, TAX, INX, DEX, TAS, INS, DES, ST, PUSHF, CALL, RTS functions
+ALUDisable = NOP # TAX # INX # DEX # TAS # INS # DES #
+		   STX # STXPostInc # STXPostDec # STXPreInc # STXPreDec #
+		   STS # STSPostInc # STSPostDec # STSPreInc # STSPreDec #
+		   PUSHF # CALL # RTS;
+
+" Logic for setting ALU Control signals
+ALUControl = (ControlADC & ADC_ADCI) # 
+			 (ControlADD & ADD_ADDI) # 
+			 (ControlAND & AND_ANDI) # 
+			 (ControlASR & ASR) #
+			 (ControlCMP & CMP_CMPI) # 
+			 (ControlDEC & DEC) # 
+			 (ControlINC & INC) # 
+			 (ControlLSL & LSL) # 
+			 (ControlLSR & LSR) #
+			 (ControlNEG & NEG) #
+			 (ControlNOT & NOT) #
+			 (ControlOR & OR_ORI) # 
+			 (ControlRLC & RLC) #
+			 (ControlROL & ROL) # 
+			 (ControlROR & ROR) #
+			 (ControlRRC & RRC) # 
+			 (ControlSBB & SBB_SBBI) # 
+			 (ControlSUB & SUB_SUBI) #
+			 (ControlTST & TST_TSTI) #
+			 (ControlXOR & XOR_XORI) #
+			 (ControlLD_ALU & LDI) # 
+			 (ControlLD_ALU & LDD) # 
+			 (ControlLD_ALU & LDX) # 
+			 (ControlLD_ALU & LDXPostInc) # 
+			 (ControlLD_ALU & LDXPostDec) # 
+			 (ControlLD_ALU & LDXPreInc) # 
+			 (ControlLD_ALU & LDXPreDec) # 
+			 (ControlLD_ALU & LDS) # 
+			 (ControlLD_ALU & LDSPostInc) # 
+			 (ControlLD_ALU & LDSPostDec) # 
+			 (ControlLD_ALU & LDSPreInc) # 
+			 (ControlLD_ALU & LDSPreDec) # 
+			 (ControlLD_ALU & TXA) # 
+			 (ControlLD_ALU & TSA) # 
+			 (ControlLD_ALU & IOIn) #
+			 (ControlPOPF & POPF) #
+			 (ControlALUNOP & ALUDisable);
+
+" ALU Data Signal =================================================================
+" ALU Data is lowest 8 bits of instruction register (data might be unused)
+ALUData = [IR7..IR0];
+
+" PAU Control Signal  =============================================================
+"PAUControl returns control signals for PAU based on program instructions read.
+
+" Flag shortcuts
+CarryFlag = ALUFlags3;
+OverflowFlag = ALUFlags2;
+SignFlag = ALUFlags1;
+ZeroFlag = ALUFlags0;
+UserFlag = ALUFlags5;
+
+" Bit decoding for all relative jump functions with ALU Flag conditions
+JMPRelative = (IR15 & !IR14 & IR11 & 
+			  ((!IR13 & !IR12 & !IR10 & !IR9 & !IR8 & !CarryFlag & !ZeroFlag) #					" JA
+			  (!IR13 & !IR12 & !IR10 & IR9 & IR8 & (CarryFlag # ZeroFlag)) # 					" JBE
+			  (!IR13 & !IR12 & IR10 & !IR9 & !IR8 & !CarryFlag) #   							" JAE/JNC
+			  (!IR13 & !IR12 & IR10 & IR9 & IR8 & CarryFlag) #   								" JB/JC
+			  (!IR13 & IR12 & !IR10 & !IR9 & !IR8 & !SignFlag) # 								" JNS
+			  (!IR13 & IR12 & !IR10 & IR9 & IR8 & SignFlag) #									" JS
+			  (!IR13 & IR12 & IR10 & !IR9 & !IR8 & !ZeroFlag) # 								" JNE/JNZ
+			  (!IR13 & IR12 & IR10 & IR9 & IR8 & ZeroFlag) # 									" JZ
+			  (IR13 & !IR12 & !IR10 & !IR9 & !IR8 & !OverflowFlag) # 							" JNV
+			  (IR13 & !IR12 & !IR10 & IR9 & IR8 & OverflowFlag) # 								" JV
+			  (IR13 & !IR12 & IR10 & !IR9 & !IR8 & ((SignFlag $ OverflowFlag) # ZeroFlag)) #  	" JLE
+			  (IR13 & !IR12 & IR10 & IR9 & IR8 & (!(SignFlag $ OverflowFlag) & !ZeroFlag)) #  	" JG
+			  (IR13 & IR12 & !IR10 & !IR9 & !IR8 & (SignFlag $ OverflowFlag)) #               	" JL
+			  (IR13 & IR12 & !IR10 & IR9 & IR8 & !(SignFlag $ OverflowFlag)) #                	" JGE
+			  (IR13 & IR12 & IR10 & !IR9 & !IR8 & !UserFlag) #                                	" JNU
+			  (IR13 & IR12 & IR10 & IR9 & IR8 & UserFlag))                                  	" JU
+			  );
+
+" Bit decoding for JMP (direct)
+JMPDirect = (IR15 & IR14 & !IR13);
+
+PAUHold = RTSIdle # CALLIdle # CALLEn1 # RTSEn1;		" Hold program address for CALL and RTS 
+PAUIncrement = !JMPRelative & !JMPDirect & !PAUHold & 
+			   !CALLEn2 & !RTSEn1 & !RTSIdle;			" Enable normal increment
+
+" Logic for setting PAU Control signals
+PAUControl = (ControlJMPRel & JMPRelative) # 			" Relative Jump
+			 (ControlJMPDir & (JMPDirect # CALLEn2)) # 	" Direct Jump for JMP/CALL
+			 (ControlPAUHold & PAUHold) #				" Hold PAU
+			 (ControlPAULowRTS & RTSIdle) # 			" Set low bits for RTS
+			 (ControlPAUHighRTS & RTSEn1) # 			" Set high bits for RTS
+			 (ControlPAUIncrement & PAUIncrement);		" Increment normally
+
+" PAU Data Signal =================================================================
+" PAU Data is lowest 13 bits of instruction register (5 highest bits of the 13 might be unused)
+PAUData = [IR12..IR0];
+
+" DAU Control Signals =============================================================
+" DAUControl returns control signals for DAU based on program instructions read.
+
+" Shortcuts for ALU instructions that need DAU memory addressing
+SRegInstructions		= (IR9 & !IR8);
+XRegInstructions		= (!IR9 & IR8);
+AbsoluteInstructions	= (!IR9 & !IR8);
+DAUALUInstructions		= (ADD_ADDI # 
+						   AND_ANDI # 
+						   ADC_ADCI #
+						   CMP_CMPI # 
+						   OR_ORI # 
+						   SBB_SBBI # 
+						   SUB_SUBI # 
+						   TST_TSTI # 
+						   XOR_XORI);
+
+" Disables DAU for certain functions
+DAUDisable = (NOP # LDI # JMPRelative # JMPDirect);
+
+" Logic for setting DAU Control signals
+DAUControl =   (ControlLDD & LDD) #
+			   (ControlLDXOffset & LDX) #
+			   (ControlLDPostIncXOffset & LDXPostInc) #
+			   (ControlLDPostDecXOffset & LDXPostDec) #
+			   (ControlLDPreIncXOffset & LDXPreInc) #
+			   (ControlLDPreDecXOffset & LDXPreDec) #
+			   (ControlLDSOffset & LDS) #
+			   (ControlLDPostIncSOffset & LDSPostInc) #
+			   (ControlLDPostDecSOffset & LDSPostDec) #
+			   (ControlLDPreIncSOffset & LDSPreInc) #
+			   (ControlLDPreDecSOffset & LDSPreDec) #
+			   (ControlSTD & STD) #
+			   (ControlSTXOffset & STX) #
+			   (ControlSTPostIncXOffset & STXPostInc) #
+			   (ControlSTPostDecXOffset & STXPostDec) #
+			   (ControlSTPreIncXOffset & STXPreInc) #
+			   (ControlSTPreDecXOffset & STXPreDec) #
+			   (ControlSTSOffset & STS) #
+			   (ControlSTPostIncSOffset & STSPostInc) #
+			   (ControlSTPostDecSOffset & STSPostDec) #
+			   (ControlSTPreIncSOffset & STSPreInc) #
+			   (ControlSTPreDecSOffset & STSPreDec) #
+
+			   (ControlTAX & TAX) #
+			   (ControlTXA & TXA) #
+			   (ControlINX & INX) #
+			   (ControlDEX & DEX) #
+			   (ControlTAS & TAS) #
+			   (ControlTSA & TSA) #
+			   (ControlINS & INS) #
+			   (ControlDES & DES) #
+
+			   " DAU Control for ALU Functions
+			   (ControlLDXOffset & 
+			    XRegInstructions & 
+			    DAUALUInstructions) # 
+			   (ControlLDSOffset & 
+			    SRegInstructions & 
+			    DAUALUInstructions) # 
+			   (ControlLDD & 
+			    AbsoluteInstructions & 
+			    DAUALUInstructions) # 
+
+			   (ControlLDD & IOIn) #							" load data from IO space
+			   (ControlSTD & IOOut) #							" store data to IO space
+
+			   (ControlLDPostIncSOffset & POPF) #				" Post-inc S for POPF
+			   (ControlLDPreDecSOffset & PUSHF) #				" Pre-dec S for PUSHF
+
+			   ([1,1,0,1,0,0,1,0,1] & (RTSEn1 # RTSIdle)) #		" Post-inc S (no offset) for RTS
+			   ([1,1,1,1,1,0,1,0,1] & (CALLEn2 # CALLEn1)) #	" Pre-dec S (no offset) for CALL
+
+			   (ControlDAUNOP & DAUDisable);					" NOP for certain functions
+
+" DAU Data Signal ==================================================================
+" DAU data is lowest 8 bits of instruction register
+
+DAUData = [IR7..IR0];
+
+" ALU data multiplexer control =====================================================
+" Multiplexer control signals to select ALU data signals based on instruction
+
+" ALUSel1	ALUSel0		Source
+" 1 		0 			X Register
+" 1 		1 			S Register
+" 0 		0 			Data data bus
+" 0 		1 			Immediate
+
+ALUSel1 = TXA # TSA;
+ALUSel0 = LDI # 
+		  (DAUALUInstructions & IR8 & IR9) #
+		  TSA;
+
+" PAU data multiplexer control =====================================================
+" Multiplexer control signals to select PAU data signals based on instruction
+
+PAUSel = RTS;
+
+" Data Data bus multiplexer control ================================================
+" Multiplexer control signals to select Data data bus signals based on instruction
+
+" DataDBSel1 	DataDBSel0		Source
+" 1 			0 				PC high bits
+" 1 			1 				PC low bits
+" 0 			0 				Accumulator
+" 0 			1 				Flags
+
+DataDBSel1 = CALLEn1 # CALLEn2;
+DataDBSel0 = CALLEn2 # PUSHF;
+
+" RTS / CALL Moore state machine ===================================================
+" RTS and CALL finite state machines for multi-cycle operations in one instruction
+
+STATE_DIAGRAM	[StateBit1, StateBit0] 	" 4 possible states defined by StateBit1 and StateBit0
+
+STATE 	Idle:							" Wait for RTS / CALL
+	IF (CALL # RTS)	THEN 	STATE1 		" Move to state 1 when CALL or RTS signal recieved
+	ELSE  					Idle;
+
+STATE 	STATE1:							
+	GOTO					STATE2;		" Unconditionally move to state 2
+
+STATE 	STATE2:
+	IF (CALL) THEN			STATE3;		" Only move to state 3 if CALL function
+	ELSE 					Idle;		" RTS does not have state 3 so moves back to IDLE
+
+STATE 	STATE3: 
+	GOTO 					Idle; 		" Finished - Unconditionally move to Idle
+
+END ControlUnit

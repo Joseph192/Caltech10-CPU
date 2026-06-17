@@ -1,0 +1,287 @@
+MODULE      CPU
+TITLE      'Caltech10 CPU'
+
+
+" Description:  This is a file for implementing the Caltech10 CPU for HW #9.
+"               It is the top-level module which instantiates and connects
+"               all other modules. At the moment, he device will be able to
+"				perform all Caltech10 CPU instructions except CALL, RTS, and extra
+" 				credit instructions. The PAU, DAU, and ALU modules are utilized
+"				from previous homeworks and connected to the Control Unit and
+"				one another on this top level file.
+"
+"				The PAU module is used to compute the current program address sent
+"				through ProgramAB. The DAU module is used to compute the current
+"				data address sent through DataAB. The ALU module is used to perform 
+"				arithmetic, shift, rotate, and logic operations. Furthermore, flags
+"				are computed from the ALU. The ControlUnit modeule is used to wire
+" 				all the other module inputs and decodes program instructions into 
+"				control signals to feed into the other modules. The control unit 
+"				also contains a moore finite state machine to calculate states and
+"				outputs for multi-cycle functions like CALL and RTS.
+"
+" Inputs:         ProgramDB[15..0]  - the 16-bit program data bus
+"                 Reset             - system reset signal
+"                 Clock             - system clock
+"
+" I/O:            DataDB[7..0]      - the 8-bit data data bus
+"
+" Outputs:        ProgramAB[12..0]  - the 13-bit program address bus
+"                 DataAB[7..0]      - the 8-bit data address bus
+"                 RD                - read signal for the data data bus
+"                 WR                - write signal for the data data bus
+"                 IO                - memory (0) or I/O (1) is being accessed
+"
+" Status Outputs: Accum[7..0]       - the 8-bit accumulator
+"                 Flags[7..0]       - the 8-bit flag register
+"                 XReg[7..0]        - the 8-bit X register
+"                 SReg[7..0]        - the 8-bit S register
+
+
+" Revision History:
+" 02/15/18   Glen George  Initial Revision
+" 01/05/21   Glen George  Updated comments
+" 03/20/26	 Joseph Zhou  Working Version (hw9)
+" 03/21/26   Joseph Zhou  Added PAU and DataDB Multiplexers for cleaner
+" 						  implementation and to accomodate FSM
+" 03/21/26   Joseph Zhou  Working Version
+
+
+" Pin/Signal Declarations
+
+" Inputs
+
+ProgramDB15..ProgramDB0	pin;	"input  16-bit instruction data bus
+Reset           	pin;	"input  system reset signal
+Clock           	pin;	"input  system clock
+
+
+" I/O
+
+DataDB7..DataDB0	pin;	"I/O  8-bit Data data bus
+
+
+" Outputs
+
+ProgramAB12..ProgramAB0	pin;	"output  the 13-bit Program address bus
+DataAB7..DataAB0	pin;	"output  the 8-bit Data address bus
+RD			pin;	"output  read signal for the Data data bus
+WR			pin;	"output  write signal for the Data data bus
+IO			pin;	"output  accessing memory (0) or I/O (1)
+
+" Debugging/Status Outputs
+
+Accum7..Accum0		pin;	"the 8-bit accumulator
+Flags7..Flags0		pin;	"the flags (8 bits)
+XReg7..XReg0		pin;	"the 8-bit X register
+SReg7..SReg0		pin;	"the 8-bit S register
+
+
+" Internal signals
+
+IR15..IR0 			pin;	"instruction register from control unit
+
+ALUSel1				node;	"ALU data MUX selector high bit
+ALUSel0				node;	"ALU data MUX selector low bit
+PAUSel 	 			node;	"PAU data MUX selector bit
+DataDBSel1			node;	"Data data bus MUX selector high bit
+DataDBSel0			node;	"Data data bus MUX selector low bit
+
+PCHigh7..PCHigh0	node;	"PC high 5 bits alias, leading zeros to fill 8 bits
+PCLow7..PCLow0		node;	"PC low 8 bits alias
+
+" declare the used modules
+ControlUnit INTERFACE	(ALUFlags7..ALUFlags0, ProgramDB15..ProgramDB0, Reset, Clock
+						-> ReadSig, WriteSig, IOSig, 
+						
+						   SelSource1..SelSource0, SelInc1..SelInc0, SelPrePost, 
+						   OffsetEnable, SRegEnable, XRegEnable, DataUpdEnable, 			" DAU controls
+
+						   DirectJMP, High, Low, Increment, Hold, RelativeJMP, 				" PAU Controls
+
+						   FBlockOp0..FBlockOp3, UseCarry, Subtract, FirstCarry,
+                		   AdderEnable, ShiftLow1..ShiftLow0, ShiftHigh1..ShiftHigh0,
+                		   ShiftDir, SelShiftAdder, AccumWrite, ALUControlPOPF, UpdFlagSZ,
+                		   UpdFlagC, UpdFlagV, SelOverflow,									" ALU Controls
+
+                		   ALUSel1, ALUSel0,											" ALU Data select
+                		   PAUSel,														" PAU Data select
+                		   DataDBSel1, DataDBSel0,										" Data Data bus select
+                		   
+						   DAUData7..DAUData0, PAUData12..PAUData0, ALUData7..ALUData0, IR15..IR0,
+						   StateBit1, StateBit0);
+
+DataAccess  INTERFACE 	(Accum7..Accum0, Offset7..Offset0,
+                       	 SelSource1..SelSource0, SelInc1..SelInc0, SelPrePost, 
+                       	 OffsetEnable, SRegEnable, XRegEnable, DataUpdEnable,
+                       	 Reset, Clock
+                       	 -> DataAddr7..DataAddr0, XReg7..XReg0, SReg7..SReg0);
+
+PAU 	   	INTERFACE	(Offset7..Offset0, Direct12..Direct0,
+                         DirectJMP, High, Low, Increment, Hold, RelativeJMP,
+                         Reset, Clock
+                         -> ProgAddr12..ProgAddr0, PC12..PC0);
+
+ALU  		INTERFACE  	(Data7..Data0,
+      	         		FBlockOp0..FBlockOp3, UseCarry, Subtract, FirstCarry,
+                		AdderEnable, ShiftLow1..ShiftLow0, ShiftHigh1..ShiftHigh0,
+                		ShiftDir, SelShiftAdder, AccumWrite, POPF, UpdFlagSZ,
+                		UpdFlagC, UpdFlagV, SelOverflow,
+               	 		Reset, Clock
+                		-> Accum7..Accum0, Flags7..Flags0);
+
+" create instances of the modules
+
+CUnit 		FUNCTIONAL_BLOCK	ControlUnit;
+PAUnit 		FUNCTIONAL_BLOCK	PAU;
+ALUnit		FUNCTIONAL_BLOCK	ALU;
+DAUnit		FUNCTIONAL_BLOCK	DataAccess;
+
+" Busses
+
+ProgramAB  =  [ProgramAB12..ProgramAB0];"13-bit Program address bus
+ProgramDB  =  [ProgramDB15..ProgramDB0];"16-bit Program data bus
+DataAB     =  [DataAB7..DataAB0];	"8-bit Data address bus
+DataDB     =  [DataDB7..DataDB0];	"8-bit Data data bus
+Flags 	   =  [Flags7..Flags0];		"8-bit ALU Flag data bus
+
+PUSHFBus   =  [Flags7, 0, Flags5, 0, Flags3..Flags0]; "ALU Flags omitting unused bits 6, 4
+
+PCHigh     =  [PCHigh7..PCHigh0];	"8-bit bus for high PC bits
+PCLow 	   =  [PCLow7..PCLow0];		"8-bit bus for low PC bits
+
+EQUATIONS
+
+[IR15..IR0] = CUnit.[IR15..IR0];
+
+" Control Unit inputs ================================================================
+
+CUnit.[ALUFlags7..ALUFlags0] = ALUnit.[Flags7..Flags0];
+CUnit.[ProgramDB15..ProgramDB0] = ProgramDB;
+CUnit.Clock = Clock;
+CUnit.Reset = Reset;
+
+" Program Address inputs ============================================================
+
+PAUnit.[Direct12..Direct0] = CUnit.[PAUData12..PAUData0];
+
+PAUSel = CUnit.PAUSel;
+
+" Multiplexer to select PAU data
+PAUnit.[Offset7..Offset0] = (!PAUSel & [IR7..IR0]) # 
+							(PAUSel & DataDB);
+
+PAUnit.DirectJMP = CUnit.DirectJMP;
+PAUnit.High = CUnit.High;
+PAUnit.Low = CUnit.Low;
+PAUnit.Increment = CUnit.Increment;
+PAUnit.Hold = CUnit.Hold;
+PAUnit.RelativeJMP = CUnit.RelativeJMP;
+PAUnit.Clock = Clock;
+PAUnit.Reset = Reset;
+
+" Data Address inputs ============================================================
+
+DAUnit.[Accum7..Accum0] = [Accum7..Accum0];
+DAUnit.[Offset7..Offset0] = CUnit.[DAUData7..DAUData0];
+DAUnit.[SelSource1..SelSource0] = CUnit.[SelSource1..SelSource0];
+DAUnit.[SelInc1..SelInc0] = CUnit.[SelInc1..SelInc0];
+DAUnit.SelPrePost = CUnit.SelPrePost;
+DAUnit.OffsetEnable = CUnit.OffsetEnable;
+DAUnit.SRegEnable = CUnit.SRegEnable;
+DAUnit.XRegEnable = CUnit.XRegEnable;
+DAUnit.DataUpdEnable = CUnit.DataUpdEnable;
+DAUnit.Clock = Clock;
+DAUnit.Reset = Reset;
+
+" ALU inputs =====================================================================
+
+ALUSel1 = CUnit.ALUSel1;
+ALUSel0 = CUnit.ALUSel0;
+
+" Multiplexer to select ALU data
+" - TXA needs X register to place X register in accumulator
+" - TSA needs S register to place S register in accumulator
+" - LDI and ALU instructions need to place immediate IR value in accumulator
+" - Default DataDB
+" ALUSel1	ALUSel0		Source
+" 1 		0 			X Register
+" 1 		1 			S Register
+" 0 		0 			Data data bus
+" 0 		1 			Immediate
+
+ALUnit.[Data7..Data0] = (DataDB & !ALUSel1 & !ALUSel0) #
+						(CUnit.[ALUData7..ALUData0] & !ALUSel1 & ALUSel0) #
+						([SReg7..SReg0] & ALUSel1 & ALUSel0) # 
+						([XReg7..XReg0] & ALUSel1 & !ALUSel0);
+
+ALUnit.[FBlockOp3..FBlockOp0] = CUnit.[FBlockOp3..FBlockOp0];
+ALUnit.UseCarry = CUnit.UseCarry;
+ALUnit.Subtract = CUnit.Subtract;
+ALUnit.FirstCarry = CUnit.FirstCarry;
+ALUnit.AdderEnable = CUnit.AdderEnable;
+ALUnit.ShiftLow1 = CUnit.ShiftLow1;
+ALUnit.ShiftLow0 = CUnit.ShiftLow0;
+ALUnit.ShiftHigh1 = CUnit.ShiftHigh1;
+ALUnit.ShiftHigh0 = CUnit.ShiftHigh0;
+ALUnit.ShiftDir = CUnit.ShiftDir;
+ALUnit.SelShiftAdder = CUnit.SelShiftAdder;
+ALUnit.AccumWrite = CUnit.AccumWrite;
+ALUnit.POPF = CUnit.ALUControlPOPF;
+ALUnit.UpdFlagSZ = CUnit.UpdFlagSZ;
+ALUnit.UpdFlagC = CUnit.UpdFlagC;
+ALUnit.UpdFlagV = CUnit.UpdFlagV;
+ALUnit.SelOverflow = CUnit.SelOverflow;
+ALUnit.Clock = Clock;
+ALUnit.Reset = Reset;
+
+" Outputs ========================================================================
+
+[XReg7..XReg0] = DAUnit.[XReg7..XReg0];
+[SReg7..SReg0] = DAUnit.[SReg7..SReg0];
+[Accum7..Accum0] = ALUnit.[Accum7..Accum0];
+Flags = ALUnit.[Flags7..Flags0];
+
+RD = CUnit.ReadSig & !Clock;
+WR = CUnit.WriteSig & !Clock;
+IO = CUnit.IOSig & !Clock;
+
+DataAB = DAUnit.[DataAddr7..DataAddr0];
+ProgramAB = PAUnit.[ProgAddr12..ProgAddr0];
+
+" Aliases for PC high and low bits
+PCLow = PAUnit.[PC7..PC0];
+PCHigh = [0,0,0, PAUnit.PC12, PAUnit.PC11, PAUnit.PC10, PAUnit.PC9, PAUnit.PC8];
+
+DataDBSel1 = CUnit.DataDBSel1;
+DataDBSel0 = CUnit.DataDBSel0;
+
+" Multiplexer to select Data data bus signal
+" - PUSHF requires DataDB to push current flags
+" - CALL needs DataDB to first push low PC bits then high PC bits 
+" DataDBSel1 	DataDBSel0		Source
+" 1 			0 				PC high bits
+" 1 			1 				PC low bits
+" 0 			0 				Accumulator
+" 0 			1 				Flags
+DataDB = (!DataDBSel1 & !DataDBSel0 & ALUnit.[Accum7..Accum0]) # 	" accumulator when not pushing flags
+		 (!DataDBSel1 & DataDBSel0 & PUSHFBus) #					" flags when PUSHF
+		 (DataDBSel1 & DataDBSel0 & PCLow) #						" PC low bits when CALL state 1
+		 (DataDBSel1 & !DataDBSel0 & PCHigh);						" PC high bits when CALL state 2
+
+" Data data bus is enabled when writing
+DataDB.OE  =  WR;
+
+" most signals are always enabled
+ProgramAB.OE         =  ^h1FFF;
+DataAB.OE            =  ^hFF;
+RD.OE                =  1;
+WR.OE                =  1;
+IO.OE                =  1;
+[Accum7..Accum0].OE  =  ^hFF;
+[Flags7..Flags0].OE  =  ^hFF;
+[XReg7..XReg0].OE    =  ^hFF;
+[SReg7..SReg0].OE    =  ^hFF;
+
+
+END  CPU
